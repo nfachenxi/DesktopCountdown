@@ -1,15 +1,14 @@
 import sys
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from PySide6.QtWidgets import (
     QApplication, QWidget, QLabel, QHBoxLayout, QVBoxLayout, QMenu,
     QDialog, QListWidget, QLineEdit, QPushButton, QDateTimeEdit, QMessageBox,
-    QListWidgetItem, QTextEdit, QCheckBox, QStyleOption, QStyle
+    QListWidgetItem, QTextEdit, QCheckBox, QStyleOption, QStyle, QFrame, QFormLayout
 )
-
 from PySide6.QtCore import Qt, QTimer, QDateTime, QPoint
-from PySide6.QtGui import QAction, QPainter, QColor, QBrush, QFont, QPen
+from PySide6.QtGui import QAction, QPainter, QColor, QBrush, QFont, QPen, QLinearGradient
 
 def get_script_path():
     if getattr(sys, 'frozen', False):
@@ -20,7 +19,6 @@ def get_script_path():
 def set_autostart(enable=True):
     app_name = "DesktopCountdown"
     app_path = get_script_path()
-
     if sys.platform == "win32":
         import winreg
         key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -28,28 +26,16 @@ def set_autostart(enable=True):
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_WRITE) as key:
                 if enable:
                     winreg.SetValueEx(key, app_name, 0, winreg.REG_SZ, app_path)
-                    print(f"'{app_name}' 已设置为开机自启动。")
                 else:
                     winreg.DeleteValue(key, app_name)
-                    print(f"'{app_name}' 已取消开机自启动。")
             return True
         except FileNotFoundError:
             if not enable:
                 return True
-            print(f"警告: 无法找到注册表项来删除 '{app_name}'。")
             return False
         except Exception as e:
-            print(f"错误: 操作注册表失败。{e}")
             return False
-    elif sys.platform == "darwin":
-        print("macOS 的自启动设置需要手动创建 plist 文件，暂未自动实现。")
-        return False
-    elif sys.platform.startswith('linux'):
-        print("Linux 的自启动设置需要创建 .desktop 文件，暂未自动实现。")
-        return False
-    else:
-        print(f"不支持在 {sys.platform} 平台上自动设置开机启动。")
-        return False
+    return False
 
 def is_autostart_enabled():
     app_name = "DesktopCountdown"
@@ -63,7 +49,6 @@ def is_autostart_enabled():
         except FileNotFoundError:
             return False
         except Exception as e:
-            print(f"错误: 检查自启动状态失败。{e}")
             return False
     return False
 
@@ -137,7 +122,7 @@ def save_targets(targets):
         with open(DATA_FILE, 'w', encoding='utf-8') as f:
             json.dump(targets, f, ensure_ascii=False, indent=4)
     except IOError as e:
-        print(f"错误: 无法写入文件 {DATA_FILE}. {e}")
+        pass
 
 def load_targets():
     if not os.path.exists(DATA_FILE):
@@ -152,20 +137,17 @@ def load_targets():
         migrated = False
         for target in targets:
             if 'goal' in target and 'name' not in target:
-                print(f"正在迁移旧格式目标: {target['goal']}")
                 target['name'] = target['goal']
                 target['description'] = ''
                 del target['goal']
                 migrated = True
         
         if migrated:
-            print("数据格式已更新，正在保存...")
             save_targets(targets)
 
         return targets
 
     except (IOError, json.JSONDecodeError) as e:
-        print(f"错误: 无法读取或解析文件 {DATA_FILE}. {e}")
         return []
 
 def find_closest_future_target():
@@ -179,7 +161,6 @@ def find_closest_future_target():
             if target_time > now:
                 future_targets.append(target)
         except (ValueError, KeyError) as e:
-            print(f"警告: 目标 '{target.get('goal')}' 的日期格式无效或缺少键，已跳过. {e}")
             continue
 
     if not future_targets:
@@ -203,8 +184,11 @@ class FlipDigit(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        gradient = QLinearGradient(0, 0, 0, self.height())
+        gradient.setColorAt(0, QColor(50, 50, 50))
+        gradient.setColorAt(1, QColor(30, 30, 30))
+        painter.setBrush(QBrush(gradient))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor(30, 30, 30)))
         painter.drawRoundedRect(self.rect(), 5, 5)
         pen = QPen(QColor(10, 10, 10))
         pen.setWidth(2)
@@ -218,56 +202,82 @@ class FlipDigit(QWidget):
 class SettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("设置倒计时目标")
-        self.setMinimumWidth(500)
+        self.setWindowTitle("设置")
+        self.setMinimumSize(700, 450)
         self.targets = load_targets()
+
+        main_layout = QHBoxLayout(self)
+        main_layout.setSpacing(15)
+
+        left_panel = QVBoxLayout()
+        left_panel.addWidget(QLabel("目标列表"))
         self.list_widget = QListWidget()
+        self.list_widget.setFixedWidth(220)
+        left_panel.addWidget(self.list_widget)
+
+        right_panel = QVBoxLayout()
+      
+        form_frame = QFrame()
+        form_layout = QFormLayout(form_frame)
+        form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         self.name_input = QLineEdit()
-        self.name_input.setPlaceholderText("输入目标名称 (必填)...")
         self.description_input = QTextEdit()
-        self.description_input.setPlaceholderText("输入目标简介 (可选)...")
-        self.description_input.setFixedHeight(80)
+        self.description_input.setFixedHeight(100)
         self.datetime_edit = QDateTimeEdit(QDateTime.currentDateTime())
-        self.datetime_edit.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
         self.datetime_edit.setCalendarPopup(True)
+        self.datetime_edit.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
+        form_layout.addRow("名称:", self.name_input)
+        form_layout.addRow("简介:", self.description_input)
+        form_layout.addRow("目标时间:", self.datetime_edit)
+      
+        quick_date_layout = QHBoxLayout()
+        quick_date_layout.addWidget(QLabel("快速设置:"))
+        for days, text in [(1, "+1天"), (3, "+3天"), (7, "+1周"), (30, "+30天")]:
+            btn = QPushButton(text)
+            btn.clicked.connect(lambda d=days: self.add_days(d))
+            quick_date_layout.addWidget(btn)
+        quick_date_layout.addStretch()
+
+        action_buttons_layout = QHBoxLayout()
+        self.new_button = QPushButton("清空/新建")
         self.add_update_button = QPushButton("添加/更新目标")
-        self.delete_button = QPushButton("删除选中目标")
-        self.close_button = QPushButton("关闭")
+        self.delete_button = QPushButton("删除选中")
+        action_buttons_layout.addWidget(self.new_button)
+        action_buttons_layout.addStretch()
+        action_buttons_layout.addWidget(self.delete_button)
+        action_buttons_layout.addWidget(self.add_update_button)
+
+        bottom_layout = QHBoxLayout()
         self.autostart_checkbox = QCheckBox("开机自启动")
         self.autostart_checkbox.setChecked(is_autostart_enabled())
-        main_layout = QVBoxLayout(self)
-        list_layout = QVBoxLayout()
-        list_layout.addWidget(QLabel("当前目标列表:"))
-        list_layout.addWidget(self.list_widget)
-        form_layout = QVBoxLayout()
-        form_layout.addWidget(QLabel("目标详情:"))
-        form_layout.addWidget(QLabel("名称:"))
-        form_layout.addWidget(self.name_input)
-        form_layout.addWidget(QLabel("简介:"))
-        form_layout.addWidget(self.description_input)
-        form_layout.addWidget(self.datetime_edit)
-        button_layout = QHBoxLayout()
-        button_layout.addWidget(self.add_update_button)
-        button_layout.addWidget(self.delete_button)
-        button_layout.addStretch()
-        button_layout.addWidget(self.close_button)
-        options_layout = QHBoxLayout()
-        options_layout.addWidget(self.autostart_checkbox)
-        options_layout.addStretch()
-        main_layout.addLayout(list_layout)
-        main_layout.addSpacing(15)
-        main_layout.addLayout(form_layout)
-        main_layout.addLayout(button_layout)
-        main_layout.addSpacing(10)
-        main_layout.addLayout(options_layout)
-        self.list_widget.itemClicked.connect(self.on_item_clicked)
+        self.close_button = QPushButton("关闭")
+        bottom_layout.addWidget(self.autostart_checkbox)
+        bottom_layout.addStretch()
+        bottom_layout.addWidget(self.close_button)
+
+        right_panel.addWidget(QLabel("目标详情"))
+        right_panel.addWidget(form_frame)
+        right_panel.addLayout(quick_date_layout)
+        right_panel.addStretch()
+        right_panel.addLayout(action_buttons_layout)
+        right_panel.addSpacing(20)
+        right_panel.addLayout(bottom_layout)
+
+        main_layout.addLayout(left_panel)
+        main_layout.addLayout(right_panel)
+
+        self.list_widget.itemSelectionChanged.connect(self.on_item_selection_changed)
+        self.new_button.clicked.connect(self.clear_inputs)
         self.add_update_button.clicked.connect(self.add_or_update_target)
         self.delete_button.clicked.connect(self.delete_target)
-        self.close_button.clicked.connect(self.accept)
         self.autostart_checkbox.toggled.connect(self.on_autostart_toggled)
+        self.close_button.clicked.connect(self.accept)
+
         self.populate_list()
+        self.clear_inputs()
 
     def populate_list(self):
+        self.list_widget.blockSignals(True)
         self.list_widget.clear()
         if not self.targets:
             item = QListWidgetItem("暂无目标")
@@ -278,14 +288,22 @@ class SettingsDialog(QDialog):
             for target in sorted_targets:
                 original_index = self.targets.index(target)
                 dt_obj = datetime.fromisoformat(target['datetime_iso'])
-                display_text = f"{target['name']} ({dt_obj.strftime('%Y-%m-%d %H:%M')})"
+                display_text = f"{target['name']}\n{dt_obj.strftime('%Y-%m-%d %H:%M')}"
                 item = QListWidgetItem(display_text)
                 item.setData(Qt.ItemDataRole.UserRole, original_index)
                 self.list_widget.addItem(item)
+        self.list_widget.blockSignals(False)
 
-    def on_item_clicked(self, item):
+    def on_item_selection_changed(self):
+        selected_items = self.list_widget.selectedItems()
+        if not selected_items:
+            self.add_update_button.setText("添加新目标")
+            return
+
+        item = selected_items[0]
         original_index = item.data(Qt.ItemDataRole.UserRole)
         if original_index is None:
+            self.clear_inputs()
             return
 
         target = self.targets[original_index]
@@ -293,26 +311,26 @@ class SettingsDialog(QDialog):
         self.description_input.setText(target.get('description', ''))
         qdt = QDateTime.fromString(target['datetime_iso'], Qt.DateFormat.ISODate)
         self.datetime_edit.setDateTime(qdt)
+        self.add_update_button.setText("更新此目标")
 
     def add_or_update_target(self):
         name = self.name_input.text().strip()
-        description = self.description_input.toPlainText().strip()
         if not name:
             QMessageBox.warning(self, "输入错误", "目标名称不能为空！")
             return
 
+        description = self.description_input.toPlainText().strip()
         dt = self.datetime_edit.dateTime()
-        py_dt = dt.toPython()
-        if py_dt <= datetime.now():
+        if dt.toPython() <= datetime.now():
             QMessageBox.warning(self, "输入错误", "目标时间必须在未来！")
             return
 
-        datetime_iso = py_dt.isoformat()
+        datetime_iso = dt.toPython().isoformat()
         new_target_data = {'name': name, 'description': description, 'datetime_iso': datetime_iso}
 
-        selected_item = self.list_widget.currentItem()
-        if selected_item and selected_item.data(Qt.ItemDataRole.UserRole) is not None:
-            original_index = selected_item.data(Qt.ItemDataRole.UserRole)
+        selected_items = self.list_widget.selectedItems()
+        if selected_items and selected_items[0].data(Qt.ItemDataRole.UserRole) is not None:
+            original_index = selected_items[0].data(Qt.ItemDataRole.UserRole)
             self.targets[original_index] = new_target_data
         else:
             self.targets.append(new_target_data)
@@ -323,28 +341,33 @@ class SettingsDialog(QDialog):
         QMessageBox.information(self, "成功", "目标已保存！")
 
     def delete_target(self):
-        selected_item = self.list_widget.currentItem()
-        if not selected_item or selected_item.data(Qt.ItemDataRole.UserRole) is None:
+        selected_items = self.list_widget.selectedItems()
+        if not selected_items:
             QMessageBox.warning(self, "操作无效", "请先从列表中选择一个要删除的目标。")
             return
 
-        reply = QMessageBox.question(self, "确认删除",
-                                     f"确定要删除目标 '{self.name_input.text()}' 吗？",
-                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                     QMessageBox.StandardButton.No)
+        item = selected_items[0]
+        original_index = item.data(Qt.ItemDataRole.UserRole)
+        if original_index is None: return
 
+        reply = QMessageBox.question(self, "确认删除", f"确定要删除目标 '{self.targets[original_index]['name']}' 吗？",
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if reply == QMessageBox.StandardButton.Yes:
-            original_index = selected_item.data(Qt.ItemDataRole.UserRole)
             del self.targets[original_index]
             save_targets(self.targets)
             self.populate_list()
             self.clear_inputs()
 
     def clear_inputs(self):
+        self.list_widget.clearSelection()
         self.name_input.clear()
         self.description_input.clear()
-        self.datetime_edit.setDateTime(QDateTime.currentDateTime())
-        self.list_widget.clearSelection()
+        self.datetime_edit.setDateTime(QDateTime.currentDateTime().addSecs(3600))
+        self.add_update_button.setText("添加新目标")
+
+    def add_days(self, days_to_add):
+        current_dt = self.datetime_edit.dateTime()
+        self.datetime_edit.setDateTime(current_dt.addDays(days_to_add))
 
     def on_autostart_toggled(self, checked):
         if not set_autostart(checked):
@@ -358,6 +381,7 @@ class CountdownWidget(QWidget):
         self.current_target_name = ""
         self.current_target_description = ""
         self.details_popup = None
+
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint |
             Qt.WindowType.WindowStaysOnTopHint |
@@ -366,26 +390,33 @@ class CountdownWidget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowTitle("桌面倒计时")
         self.setMouseTracking(True)
+
         self.goal_label = QLabel("正在加载目标...")
-        self.goal_label.setStyleSheet("color: white; font-size: 16px; font-weight: bold;")
+        self.goal_label.setStyleSheet("color: white; font-size: 16px; font-weight: bold; background: transparent;")
         self.goal_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
         self.day_digits = [FlipDigit() for _ in range(3)]
         self.hour_digits = [FlipDigit() for _ in range(2)]
         self.min_digits = [FlipDigit() for _ in range(2)]
         self.sec_digits = [FlipDigit() for _ in range(2)]
+
         main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(15, 10, 15, 20)
         main_layout.addWidget(self.goal_label)
+        main_layout.addSpacing(10)
+
         time_layout = QHBoxLayout()
         time_layout.setSpacing(2)
         for digit in self.day_digits: time_layout.addWidget(digit)
-        time_layout.addWidget(self._create_separator("天:"))
+        time_layout.addWidget(self._create_separator("天"))
         for digit in self.hour_digits: time_layout.addWidget(digit)
-        time_layout.addWidget(self._create_separator("时:"))
+        time_layout.addWidget(self._create_separator("时"))
         for digit in self.min_digits: time_layout.addWidget(digit)
-        time_layout.addWidget(self._create_separator("分:"))
+        time_layout.addWidget(self._create_separator("分"))
         for digit in self.sec_digits: time_layout.addWidget(digit)
         time_layout.addWidget(self._create_separator("秒"))
         main_layout.addLayout(time_layout)
+
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update_countdown)
         self.timer.start(1000)
@@ -393,16 +424,128 @@ class CountdownWidget(QWidget):
 
     def _create_separator(self, text: str) -> QLabel:
         label = QLabel(text)
-        label.setStyleSheet("color: white; font-size: 24px; font-weight: bold; padding-bottom: 5px;")
+        label.setStyleSheet("color: #a0a0a0; font-size: 20px; font-weight: normal; background: transparent; padding-bottom: 5px;")
         label.setAlignment(Qt.AlignmentFlag.AlignBottom)
         return label
 
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        background_color = QColor(40, 42, 45, 220)
+        painter.setBrush(background_color)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(self.rect(), 12, 12)
+
     def update_countdown(self):
         target = find_closest_future_target()
-
         if target is None:
             self.goal_label.setText("没有未来的目标")
             self.current_target_name = ""
             self.current_target_description = ""
             self._update_display_time(days=0, hours=0, mins=0, secs=0)
+            if self.details_popup and self.details_popup.isVisible():
+                self.details_popup.hide()
+            return
+
+        if self.current_target_name != target['name']:
+            self.current_target_name = target.get('name', '')
+            self.current_target_description = target.get('description', '')
+            self.goal_label.setText(f"目标: {self.current_target_name}")
+
+        target_time = datetime.fromisoformat(target['datetime_iso'])
+        delta = target_time - datetime.now()
+        if delta.total_seconds() <= 0:
+            self.update_countdown()
+            return
+
+        days, hours, minutes, seconds = delta.days, delta.seconds // 3600, (delta.seconds % 3600) // 60, delta.seconds % 60
+        self._update_display_time(days, hours, minutes, seconds)
+
+    def _update_display_time(self, days, hours, mins, secs):
+        day_str, hour_str, min_str, sec_str = f"{days:03d}", f"{hours:02d}", f"{mins:02d}", f"{secs:02d}"
+        for i, char in enumerate(day_str): self.day_digits[i].set_text(char)
+        for i, char in enumerate(hour_str): self.hour_digits[i].set_text(char)
+        for i, char in enumerate(min_str): self.min_digits[i].set_text(char)
+        for i, char in enumerate(sec_str): self.sec_digits[i].set_text(char)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        stay_on_top_action = QAction("置顶", self, checkable=True)
+        is_on_top = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        stay_on_top_action.setChecked(is_on_top)
+        stay_on_top_action.triggered.connect(self.toggle_stay_on_top)
+        menu.addAction(stay_on_top_action)
+        settings_action = QAction("设置", self)
+        settings_action.triggered.connect(self.open_settings)
+        menu.addAction(settings_action)
+        menu.addSeparator()
+        quit_action = QAction("退出", self)
+        quit_action.triggered.connect(QApplication.instance().quit)
+        menu.addAction(quit_action)
+        menu.exec(self.mapToGlobal(event.pos()))
+
+    def open_settings(self):
+        dialog = SettingsDialog(self)
+        dialog.exec()
+        self.update_countdown()
+
+    def toggle_stay_on_top(self, checked):
+        self.hide()
+        if checked:
+            self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        else:
+            self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowStaysOnTopHint)
+        self.show()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag_position = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() == Qt.MouseButton.LeftButton and self.drag_position:
+            self.move(event.globalPosition().toPoint() - self.drag_position)
+            event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self.drag_position = None
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self.current_target_name:
+                if not self.details_popup or not self.details_popup.isVisible():
+                    self.details_popup = DetailsPopup()
+                    self.details_popup.setMouseTracking(True)
+                    self.details_popup.installEventFilter(self)
+                self.details_popup.set_details(self.current_target_name, self.current_target_description)
+                popup_pos = self.mapToGlobal(QPoint(0, self.height() + 5))
+                self.details_popup.move(popup_pos)
+                self.details_popup.show()
+            event.accept()
+
+    def leaveEvent(self, event):
+        QTimer.singleShot(100, self.check_and_hide_popup)
+        super().leaveEvent(event)
+
+    def eventFilter(self, watched, event):
+        if watched == self.details_popup and event.type() == event.Type.Leave:
+            QTimer.singleShot(100, self.check_and_hide_popup)
+        return super().eventFilter(watched, event)
+
+    def check_and_hide_popup(self):
+        if not self.details_popup or not self.details_popup.isVisible():
+            return
+        mouse_pos = self.cursor().pos()
+        on_main = self.geometry().contains(mouse_pos)
+        on_popup = self.details_popup.geometry().contains(mouse_pos)
+        if not on_main and not on_popup:
+            self.details_popup.hide()
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(True)
+    window = CountdownWidget()
+    window.show()
+    sys.exit(app.exec())
 
