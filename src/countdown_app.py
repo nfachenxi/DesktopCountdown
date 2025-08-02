@@ -117,41 +117,42 @@ if not os.path.exists(APP_DATA_DIR):
 DATA_FILE = os.path.join(APP_DATA_DIR, "countdown_targets.json")
 ICON_PATH = os.path.join(BASE_PATH, "assets", "icon.ico")
 
-def save_targets(targets):
+def save_data(data):
     try:
         with open(DATA_FILE, 'w', encoding='utf-8') as f:
-            json.dump(targets, f, ensure_ascii=False, indent=4)
+            json.dump(data, f, ensure_ascii=False, indent=4)
     except IOError as e:
-        pass
-
-def load_targets():
+        print(f"错误: 无法写入文件 {DATA_FILE}. {e}")
+ 
+def load_data():
+    defaults = {"targets": [], "window_position": None}
     if not os.path.exists(DATA_FILE):
-        return []
+        return defaults
     try:
         with open(DATA_FILE, 'r', encoding='utf-8') as f:
             content = f.read()
             if not content:
-                return []
-            targets = json.loads(content)
-
-        migrated = False
-        for target in targets:
-            if 'goal' in target and 'name' not in target:
-                target['name'] = target['goal']
-                target['description'] = ''
-                del target['goal']
-                migrated = True
+                return defaults
+            
+            data = json.loads(content)
+            
+            if isinstance(data, list):
+                print("检测到旧版数据格式，正在迁移...")
+                new_data = {"targets": data, "window_position": None}
+                save_data(new_data)
+                return new_data
+            
+            defaults.update(data)
+            return defaults
         
-        if migrated:
-            save_targets(targets)
-
-        return targets
-
     except (IOError, json.JSONDecodeError) as e:
-        return []
+        print(f"错误: 无法读取或解析文件 {DATA_FILE}. {e}")
+        return defaults
 
 def find_closest_future_target():
-    targets = load_targets()
+    data = load_data()
+    targets = data.get('targets', [])
+    
     now = datetime.now()
     future_targets = []
 
@@ -160,7 +161,8 @@ def find_closest_future_target():
             target_time = datetime.fromisoformat(target['datetime_iso'])
             if target_time > now:
                 future_targets.append(target)
-        except (ValueError, KeyError) as e:
+        except (ValueError, KeyError, TypeError) as e:
+            print(f"警告: 目标 '{target}' 的格式无效或缺少键，已跳过. {e}")
             continue
 
     if not future_targets:
@@ -204,7 +206,8 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("设置")
         self.setMinimumSize(700, 450)
-        self.targets = load_targets()
+        self.data = load_data()
+        self.targets = self.data['targets']
 
         main_layout = QHBoxLayout(self)
         main_layout.setSpacing(15)
@@ -216,7 +219,7 @@ class SettingsDialog(QDialog):
         left_panel.addWidget(self.list_widget)
 
         right_panel = QVBoxLayout()
-      
+        
         form_frame = QFrame()
         form_layout = QFormLayout(form_frame)
         form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
@@ -229,7 +232,7 @@ class SettingsDialog(QDialog):
         form_layout.addRow("名称:", self.name_input)
         form_layout.addRow("简介:", self.description_input)
         form_layout.addRow("目标时间:", self.datetime_edit)
-      
+        
         quick_date_layout = QHBoxLayout()
         quick_date_layout.addWidget(QLabel("快速设置:"))
         for days, text in [(1, "+1天"), (3, "+3天"), (7, "+1周"), (30, "+30天")]:
@@ -275,6 +278,7 @@ class SettingsDialog(QDialog):
 
         self.populate_list()
         self.clear_inputs()
+
 
     def populate_list(self):
         self.list_widget.blockSignals(True)
@@ -335,7 +339,7 @@ class SettingsDialog(QDialog):
         else:
             self.targets.append(new_target_data)
 
-        save_targets(self.targets)
+        save_data(self.data)
         self.populate_list()
         self.clear_inputs()
         QMessageBox.information(self, "成功", "目标已保存！")
@@ -354,9 +358,10 @@ class SettingsDialog(QDialog):
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if reply == QMessageBox.StandardButton.Yes:
             del self.targets[original_index]
-            save_targets(self.targets)
+            save_data(self.data)
             self.populate_list()
             self.clear_inputs()
+
 
     def clear_inputs(self):
         self.list_widget.clearSelection()
@@ -378,9 +383,11 @@ class CountdownWidget(QWidget):
     def __init__(self):
         super().__init__()
         self.drag_position = None
+        self.details_popup = None
+        
+        self.data = load_data()
         self.current_target_name = ""
         self.current_target_description = ""
-        self.details_popup = None
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint |
@@ -421,6 +428,11 @@ class CountdownWidget(QWidget):
         self.timer.timeout.connect(self.update_countdown)
         self.timer.start(1000)
         self.update_countdown()
+
+        pos_data = self.data.get("window_position")
+        if pos_data and 'x' in pos_data and 'y' in pos_data:
+            self.move(pos_data['x'], pos_data['y'])
+
 
     def _create_separator(self, text: str) -> QLabel:
         label = QLabel(text)
@@ -505,7 +517,13 @@ class CountdownWidget(QWidget):
     def mouseMoveEvent(self, event):
         if event.buttons() == Qt.MouseButton.LeftButton and self.drag_position:
             self.move(event.globalPosition().toPoint() - self.drag_position)
+            
+            if self.details_popup and self.details_popup.isVisible():
+                popup_pos = self.mapToGlobal(QPoint(0, self.height() + 5))
+                self.details_popup.move(popup_pos)
+                
             event.accept()
+
 
     def mouseReleaseEvent(self, event):
         self.drag_position = None
@@ -541,6 +559,16 @@ class CountdownWidget(QWidget):
         on_popup = self.details_popup.geometry().contains(mouse_pos)
         if not on_main and not on_popup:
             self.details_popup.hide()
+    def closeEvent(self, event):
+        pos = self.pos()
+        self.data['window_position'] = {'x': pos.x(), 'y': pos.y()}
+        save_data(self.data)
+        
+        if self.details_popup:
+            self.details_popup.close()
+            
+        super().closeEvent(event)
+
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
